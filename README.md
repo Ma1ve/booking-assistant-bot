@@ -20,6 +20,32 @@ You can start editing the page by modifying `app/page.tsx`. The page auto-update
 
 This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
 
+## Блокировка дней
+
+Блокировки хранятся в отдельной таблице `BlockedDay`. Они сохраняют существующие
+записи клиентов и запрещают добавление и редактирование записей до разблокировки.
+Календарные даты блокировок определяются по `Europe/Moscow`.
+
+Перед запуском новой версии в продакшене примените миграции к целевой базе:
+
+```bash
+NODE_ENV=production npx prisma migrate deploy
+```
+
+Команда использует `DATABASE_URL` из окружения или `.env`. Локальный режим
+(`NODE_ENV=development`) использует `DATABASE_URL_LOCAL`.
+Сборка автоматически генерирует актуальный Prisma-клиент.
+
+В текущей локальной базе таблицы уже существовали без истории миграций Prisma.
+Для неё новая таблица была добавлена отдельно, без сброса данных:
+
+```bash
+NODE_ENV=development npx prisma db execute --file prisma/migrations/20261225000000_add_blocked_days/migration.sql
+```
+
+Эту команду выполняют один раз: повторный запуск сообщит, что таблица уже существует.
+Проверки календарных дат: `npm test`.
+
 ## Learn More
 
 To learn more about Next.js, take a look at the following resources:

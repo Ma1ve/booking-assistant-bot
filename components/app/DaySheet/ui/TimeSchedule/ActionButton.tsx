@@ -1,5 +1,5 @@
 import { Dispatch, SetStateAction } from "react";
-import { List } from "lucide-react";
+import { CalendarPlus, List, LockKeyhole, Pencil, Trash2 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 
@@ -14,9 +14,11 @@ import { ScheduleMode } from "../../types/ScheduleMode";
 
 interface ActionButtonProps {
   setMode: Dispatch<SetStateAction<ScheduleMode>>;
+  onLock: () => void;
+  isSaving: boolean;
 }
 
-export const ActionButton = ({ setMode }: ActionButtonProps) => {
+export const ActionButton = ({ setMode, onLock, isSaving }: ActionButtonProps) => {
   const handleAddShedule = () => {
     setMode("add");
   };
@@ -33,6 +35,8 @@ export const ActionButton = ({ setMode }: ActionButtonProps) => {
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <Button
+          aria-label="Действия с расписанием"
+          disabled={isSaving}
           size="icon"
           variant="ghost"
           className="
@@ -51,10 +55,23 @@ export const ActionButton = ({ setMode }: ActionButtonProps) => {
         </Button>
       </DropdownMenuTrigger>
 
-      <DropdownMenuContent align="end" className="w-48">
-        <DropdownMenuItem onClick={handleAddShedule}>Добавить запись</DropdownMenuItem>
-        <DropdownMenuItem onClick={handleEditShedule}>Редактировать</DropdownMenuItem>
-        <DropdownMenuItem onClick={handleDeleteSchedule}>Удалить</DropdownMenuItem>
+      <DropdownMenuContent align="end" className="w-56">
+        <DropdownMenuItem onClick={handleAddShedule}>
+          <CalendarPlus className="size-4" aria-hidden="true" />
+          Добавить запись
+        </DropdownMenuItem>
+        <DropdownMenuItem onClick={handleEditShedule}>
+          <Pencil className="size-4" aria-hidden="true" />
+          Редактировать
+        </DropdownMenuItem>
+        <DropdownMenuItem onClick={onLock}>
+          <LockKeyhole className="size-4" aria-hidden="true" />
+          Заблокировать день
+        </DropdownMenuItem>
+        <DropdownMenuItem onClick={handleDeleteSchedule}>
+          <Trash2 className="size-4" aria-hidden="true" />
+          Удалить
+        </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   );

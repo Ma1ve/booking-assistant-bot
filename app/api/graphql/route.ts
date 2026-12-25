@@ -1,11 +1,14 @@
 import { GraphQLError } from "graphql";
 import { createYoga, createSchema } from "graphql-yoga";
 import { DateTime } from "luxon";
+import { revalidatePath } from "next/cache";
 
 import { createContext, GraphQLContext } from "@/lib/prisma";
 
 import { getFormatTime } from "@/components/shared/lib/getFormatTime";
 import { TIME_ZONE } from "@/components/shared/consts/timeZone";
+import { getScheduleDay } from "@/lib/scheduleDay";
+import { assertDaysAreOpen } from "@/lib/dayBlocking";
 
 const schema = createSchema<GraphQLContext>({
   typeDefs: `
@@ -48,12 +51,14 @@ const schema = createSchema<GraphQLContext>({
   }
 
   type Query {
+    isDayBlocked(date: String!): Boolean!
     usersByDay(date: String!): [User!]!
     todayClosestSchedule: UserWithTotalScheduleRecords
     getAllUserSchedules(chatId: String!): [User!]!
   }
 
   type Mutation {
+    setDayBlocked(date: String!, blocked: Boolean!): Boolean!
     updateSchedule(
       userId: Int!
       input: UserInput!
@@ -80,6 +85,12 @@ const schema = createSchema<GraphQLContext>({
 `,
   resolvers: {
     Query: {
+      isDayBlocked: async (_parent, { date }, ctx) => {
+        const blockedDay = await ctx.prisma.blockedDay.findUnique({
+          where: { date: getScheduleDay(date) },
+        });
+        return blockedDay !== null;
+      },
       getAllUserSchedules: async (_parent, { chatId }, ctx) => {
         try {
           const now = DateTime.now().setZone(TIME_ZONE);
@@ -192,6 +203,22 @@ const schema = createSchema<GraphQLContext>({
     },
 
     Mutation: {
+      setDayBlocked: async (_parent, { date, blocked }, ctx) => {
+        const day = getScheduleDay(date);
+
+        if (blocked) {
+          await ctx.prisma.blockedDay.upsert({
+            where: { date: day },
+            create: { date: day },
+            update: {},
+          });
+        } else {
+          await ctx.prisma.blockedDay.deleteMany({ where: { date: day } });
+        }
+
+        revalidatePath("/");
+        return blocked;
+      },
       createSchedule: async (_parent, { input }, ctx) => {
         try {
           const { startTime, endTime, date } = parseAndValidateTime(
@@ -200,69 +227,73 @@ const schema = createSchema<GraphQLContext>({
             input.date
           );
 
-          const conflict = await ctx.prisma.user.findFirst({
-            where: {
-              date,
-              startTime: { lt: endTime },
-              endTime: { gt: startTime },
-            },
-          });
+          return await ctx.prisma.$transaction(async (tx) => {
+            await assertDaysAreOpen(tx, [input.date]);
 
-          if (conflict) {
-            throw new GraphQLError("Данное время уже занято другой записью", {
-              extensions: { code: "BAD_USER_INPUT" },
-            });
-          }
-
-          const user = await ctx.prisma.user.create({
-            data: {
-              firstName: input.firstName,
-              lastName: input.lastName,
-              date,
-              startTime,
-              endTime,
-              address: input.address,
-            },
-          });
-
-          if (input.telegram) {
-            let telegramAccount = await ctx.prisma.telegramAccount.findFirst({
-              where: { username: input.telegram },
+            const conflict = await tx.user.findFirst({
+              where: {
+                date,
+                startTime: { lt: endTime },
+                endTime: { gt: startTime },
+              },
             });
 
-            let personId: number | null = null;
-
-            if (telegramAccount) {
-              if (!telegramAccount.personId) {
-                const person = await ctx.prisma.person.create({});
-                personId = person.id;
-
-                await ctx.prisma.telegramAccount.update({
-                  where: { id: telegramAccount.id },
-                  data: { personId },
-                });
-              } else {
-                personId = telegramAccount.personId;
-              }
-            } else {
-              const person = await ctx.prisma.person.create({ data: {} });
-              personId = person.id;
-
-              telegramAccount = await ctx.prisma.telegramAccount.create({
-                data: {
-                  username: input.telegram,
-                  personId,
-                },
+            if (conflict) {
+              throw new GraphQLError("Данное время уже занято другой записью", {
+                extensions: { code: "BAD_USER_INPUT" },
               });
             }
 
-            await ctx.prisma.user.update({
-              where: { id: user.id },
-              data: { personId },
+            const user = await tx.user.create({
+              data: {
+                firstName: input.firstName,
+                lastName: input.lastName,
+                date,
+                startTime,
+                endTime,
+                address: input.address,
+              },
             });
-          }
 
-          return user;
+            if (input.telegram) {
+              let telegramAccount = await tx.telegramAccount.findFirst({
+                where: { username: input.telegram },
+              });
+
+              let personId: number | null = null;
+
+              if (telegramAccount) {
+                if (!telegramAccount.personId) {
+                  const person = await tx.person.create({});
+                  personId = person.id;
+
+                  await tx.telegramAccount.update({
+                    where: { id: telegramAccount.id },
+                    data: { personId },
+                  });
+                } else {
+                  personId = telegramAccount.personId;
+                }
+              } else {
+                const person = await tx.person.create({ data: {} });
+                personId = person.id;
+
+                telegramAccount = await tx.telegramAccount.create({
+                  data: {
+                    username: input.telegram,
+                    personId,
+                  },
+                });
+              }
+
+              await tx.user.update({
+                where: { id: user.id },
+                data: { personId },
+              });
+            }
+
+            return user;
+          });
         } catch (error) {
           console.error("createSchedule error:", error);
 
@@ -284,70 +315,78 @@ const schema = createSchema<GraphQLContext>({
             input.date
           );
 
-          const conflict = await ctx.prisma.user.findFirst({
-            where: {
-              date,
-              NOT: { id: userId },
-              startTime: { lt: endTime },
-              endTime: { gt: startTime },
-            },
-          });
-
-          if (conflict) {
-            throw new GraphQLError("Данное время уже занято другой записью", {
-              extensions: { code: "BAD_USER_INPUT" },
+          return await ctx.prisma.$transaction(async (tx) => {
+            const existing = await tx.user.findUniqueOrThrow({
+              where: { id: userId },
+              select: { date: true },
             });
-          }
+            await assertDaysAreOpen(tx, [input.date, existing.date.toISOString()]);
 
-          const updatedUser = await ctx.prisma.user.update({
-            where: { id: userId },
-            data: {
-              firstName: input.firstName,
-              lastName: input.lastName,
-              startTime,
-              endTime,
-              address: input.address,
-            },
-          });
-
-          if (input.telegram) {
-            let telegramAccount = await ctx.prisma.telegramAccount.findFirst({
-              where: { username: input.telegram },
+            const conflict = await tx.user.findFirst({
+              where: {
+                date,
+                NOT: { id: userId },
+                startTime: { lt: endTime },
+                endTime: { gt: startTime },
+              },
             });
 
-            let personId: number | null = null;
-
-            if (telegramAccount) {
-              if (!telegramAccount.personId) {
-                const person = await ctx.prisma.person.create({});
-                personId = person.id;
-
-                await ctx.prisma.telegramAccount.update({
-                  where: { id: telegramAccount.id },
-                  data: { personId },
-                });
-              } else {
-                personId = telegramAccount.personId;
-              }
-            } else {
-              const person = await ctx.prisma.person.create({});
-              personId = person.id;
-
-              telegramAccount = await ctx.prisma.telegramAccount.create({
-                data: {
-                  username: input.telegram,
-                  personId,
-                },
+            if (conflict) {
+              throw new GraphQLError("Данное время уже занято другой записью", {
+                extensions: { code: "BAD_USER_INPUT" },
               });
             }
 
-            await ctx.prisma.user.update({
+            const updatedUser = await tx.user.update({
               where: { id: userId },
-              data: { personId },
+              data: {
+                firstName: input.firstName,
+                lastName: input.lastName,
+                startTime,
+                endTime,
+                address: input.address,
+              },
             });
-          }
 
-          return updatedUser;
+            if (input.telegram) {
+              let telegramAccount = await tx.telegramAccount.findFirst({
+                where: { username: input.telegram },
+              });
+
+              let personId: number | null = null;
+
+              if (telegramAccount) {
+                if (!telegramAccount.personId) {
+                  const person = await tx.person.create({});
+                  personId = person.id;
+
+                  await tx.telegramAccount.update({
+                    where: { id: telegramAccount.id },
+                    data: { personId },
+                  });
+                } else {
+                  personId = telegramAccount.personId;
+                }
+              } else {
+                const person = await tx.person.create({});
+                personId = person.id;
+
+                telegramAccount = await tx.telegramAccount.create({
+                  data: {
+                    username: input.telegram,
+                    personId,
+                  },
+                });
+              }
+
+              await tx.user.update({
+                where: { id: userId },
+                data: { personId },
+              });
+            }
+
+            return updatedUser;
+          });
         } catch (error) {
           console.error("updateSchedule error:", error);
 

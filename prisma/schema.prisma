@@ -7,6 +7,10 @@ datasource db {
   provider = "postgresql"
 }
 
+model BlockedDay {
+  date DateTime @id @db.Date
+}
+
 model User {
   id        Int      @id @default(autoincrement())
   firstName String

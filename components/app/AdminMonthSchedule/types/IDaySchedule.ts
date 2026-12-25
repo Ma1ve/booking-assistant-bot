@@ -1,6 +1,7 @@
 export interface IDaySchedule {
   date: Date | null;
   userCount: number;
+  isBlocked: boolean;
 }
 
 export interface MonthData {
